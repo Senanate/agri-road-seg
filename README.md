@@ -1,6 +1,8 @@
 # agri-road-seg
 
-面向精准农业的机器视觉与北斗 RTK 融合农机自主导航技术 —— **U-Net 行间可通行道路分割与导航中心线提取模块**（PyTorch 训练 / 评测 / 消融 / ONNX 导出工程）。
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Senanate/agri-road-seg/blob/main/notebooks/train_colab.ipynb)
+
+面向精准农业的机器视觉与北斗 RTK 融合农机自主导航技术 —— 基于 **ORFD + Agroscapes (AgroNav)** 联合数据集的 **U-Net 行间可通行道路分割、导航中心线提取与 Jetson Nano ONNX/TensorRT FP16 部署工程**。
 
 ## 目录结构
 
@@ -59,8 +61,8 @@ python scripts/export_onnx.py \
   --ckpt runs/exp1_lite_bcedice_all/best.pt --opset 11
 ```
 
-### 4. Google Colab 云端训练
-将 `agri-road-seg` 仓库（或 push 到 GitHub 后在 Colab 直接 `git clone`）与 `orfd_agroscapes_512x288.zip` 接入 Colab，打开 [notebooks/train_colab.ipynb](notebooks/train_colab.ipynb) 选择 **L4 GPU** 按顺序运行即可。详见 [docs/模型训练与Colab实操指南.md](docs/模型训练与Colab实操指南.md)。
+### 4. Google Colab 云端训练（推荐）
+直接点击顶部 **Open in Colab** 徽章（或打开 [notebooks/train_colab.ipynb](https://colab.research.google.com/github/Senanate/agri-road-seg/blob/main/notebooks/train_colab.ipynb)），选择 **L4 GPU** 按顺序运行即可：笔记本会自动从本仓库 `git clone` 最新代码，并自动查找你已上传到 Google Drive 的 `orfd_agroscapes_512x288.zip` 解压到本地 SSD 开训，训练产物实时存回 Google Drive。详见 [docs/模型训练与Colab实操指南.md](docs/模型训练与Colab实操指南.md)。
 
 ## 详细文档
 - [数据集清洗与打包说明](docs/数据集清洗与打包说明.md)
