@@ -1,0 +1,33 @@
+# Datasets (zip stored locally under data/processed/, never committed to git)
+data/processed/*
+!data/processed/.gitkeep
+*.zip
+
+# Training outputs, checkpoints, exported models
+runs/*
+!runs/.gitkeep
+weights/*
+!weights/.gitkeep
+*.pt
+*.pth
+*.onnx
+*.engine
+*.trt
+
+# Python & Jupyter
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# OS & Editors
+.DS_Store
+._*
+Thumbs.db
+.vscode/
+.idea/
+*.tmp
+*.part
