@@ -15,11 +15,12 @@ agri-road-seg/
 │   ├── models.py                   # RoadUNet (lite 1.96M / std 31.38M) + BCE+Dice 联合损失
 │   ├── dataset.py                  # manifest.csv 数据加载与光照/旋转/模糊增强
 │   └── centerline.py               # 原始中线 vs 近场连通域+宽度/残差约束加权二次拟合
-├── scripts/                        # 命令行入口脚本
+├── scripts/                        # 可执行命令行入口（全部仓库相对路径）
 │   ├── prepare_dataset.py          # 一键清洗、掩码统一、按序列划分与打包
 │   ├── train.py                    # CUDA AMP 混合精度训练、断点续训与最优阈值 τ 寻优
 │   ├── evaluate.py                 # 分场景像素评测、中心线消融对比、推理时延与拼图可视化
-│   └── export_onnx.py              # 静态 opset=11 ONNX 导出（面向 Jetson Nano TensorRT FP16）
+│   ├── export_onnx.py              # 静态 opset=11 ONNX 导出（面向 Jetson Nano TensorRT FP16）
+│   └── infer_demo.py               # 本地单图/目录/实拍视频/摄像头实时推理检验（支持 .pt 与 .onnx）
 ├── notebooks/
 │   └── train_colab.ipynb           # Google Colab 一键训练与消融对比笔记本
 ├── docs/                           # 数据处理与训练文档
@@ -58,7 +59,12 @@ python scripts/evaluate.py \
 
 # 导出 Jetson Nano 兼容静态 ONNX (opset=11)
 python scripts/export_onnx.py \
-  --ckpt runs/exp1_lite_bcedice_all/best.pt --opset 11
+  --ckpt runs/exp1_lite_bcedice_all/last.pt \
+  --out weights/road_unet_lite_bcedice_ep30_320x192.onnx --opset 11
+
+# 本地图片 / 实拍视频 / 摄像头实时推理检验（默认加载 exp1/last.pt，可换 --weights 指向 .onnx）
+python scripts/infer_demo.py --source path/to/video_or_images --save-dir runs/demo_out --show --show-raw
+python scripts/infer_demo.py --source 0 --weights weights/road_unet_lite_bcedice_ep30_320x192.onnx --show-raw
 ```
 
 ### 4. Google Colab 云端训练（推荐）

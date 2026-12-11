@@ -1,12 +1,11 @@
-"""Export trained RoadUNet to static-shape ONNX (opset=11) for Jetson Nano TensorRT FP16 deployment."""
+"""将训练好的 RoadUNet 导出为静态尺寸 ONNX（opset=11），面向 Jetson Nano TensorRT FP16 部署。"""
 import argparse
 import os
+import sys
+from pathlib import Path
 
 import torch
 import torch.nn as nn
-
-import sys
-from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -16,7 +15,7 @@ from src.models import build_model
 
 
 class ProbUNet(nn.Module):
-    """Wrap RoadUNet with sigmoid so TensorRT outputs road probability p_ij in [0, 1] directly (Proposal Eq. 1)."""
+    """在 U-Net 输出端封装 Sigmoid，使 TensorRT 直接输出 [0, 1] 道路概率图（对应开题报告式 1）。"""
 
     def __init__(self, core: nn.Module):
         super().__init__()
@@ -27,10 +26,10 @@ class ProbUNet(nn.Module):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", required=True, help="Path to best.pt")
-    ap.add_argument("--out", default="", help="Output .onnx path (defaults to ckpt dir)")
-    ap.add_argument("--opset", type=int, default=11, help="ONNX opset (11 is golden for Jetson Nano TensorRT)")
+    ap = argparse.ArgumentParser(description="导出静态尺寸 ONNX 模型并做 ONNXRuntime 数值一致性校验")
+    ap.add_argument("--ckpt", required=True, help="PyTorch 权重路径（best.pt 或 last.pt）")
+    ap.add_argument("--out", default="", help="输出 .onnx 路径（默认写入权重同级目录）")
+    ap.add_argument("--opset", type=int, default=11, help="ONNX opset 版本（Jetson Nano JetPack 4.x 推荐 11）")
     args = ap.parse_args()
 
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
@@ -46,6 +45,7 @@ def main():
     out_path = args.out or os.path.join(os.path.dirname(os.path.abspath(args.ckpt)), f"road_unet_{arch}_{w}x{h}.onnx")
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
 
+    # 静态 batch=1 占位输入，利于 TensorRT 针对固定分辨率做最优层融合
     dummy = torch.randn(1, 3, h, w)
     with torch.no_grad():
         ref_out = wrapped(dummy).numpy()
@@ -63,7 +63,7 @@ def main():
     size_mb = os.path.getsize(out_path) / (1024 * 1024)
     print(f"Exported ONNX: {out_path} ({size_mb:.2f} MB) | input=[1,3,{h},{w}] | opset={args.opset} | best_tau={tau}")
 
-    # Optional numeric check if onnxruntime is installed
+    # 若本机已安装 onnxruntime，自动比对 PyTorch 与 ONNX 输出最大绝对误差
     try:
         import onnxruntime as ort
         sess = ort.InferenceSession(out_path, providers=["CPUExecutionProvider"])

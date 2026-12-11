@@ -1,8 +1,8 @@
-"""Clean, unify binary road masks, resize to 512x288 (16:9), and package ORFD + Agroscapes (GH*) into one zip.
+"""清洗 ORFD + Agroscapes 地面视角数据、统一二值道路掩码、等比缩放到 512x288 并打包为单文件 ZIP。
 
-Outputs:
-  - data/processed/orfd_agroscapes_512x288.zip
-  - docs/assets/dataset_preview.jpg  (visual sanity check across splits & sources)
+主要产物：
+  - data/processed/orfd_agroscapes_512x288.zip（含 train/val/test、manifest.csv、stats.json）
+  - docs/assets/dataset_preview.jpg（覆盖全部 7 个划分×来源分组的目视核验拼图）
 """
 import concurrent.futures
 import csv
@@ -15,31 +15,31 @@ import sys
 import time
 import zipfile
 from collections import Counter, defaultdict
+from pathlib import Path
 
 import cv2
 import numpy as np
 
 sys.stdout.reconfigure(encoding="utf-8")
 
-from pathlib import Path
-
+# 默认使用相对于仓库根目录的路径，原始 17GB 数据集存放在仓库同级 ../datasets/ 下
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ORFD_ROOT = str(REPO_ROOT.parent / "datasets" / "ORFD")
 AGRO_ROOT = str(REPO_ROOT.parent / "datasets" / "Agroscapes")
 OUT_ZIP = str(REPO_ROOT / "data" / "processed" / "orfd_agroscapes_512x288.zip")
 PREVIEW_IMG = str(REPO_ROOT / "docs" / "assets" / "dataset_preview.jpg")
 
-TARGET_W, TARGET_H = 512, 288
-JPEG_QUALITY = 95
+TARGET_W, TARGET_H = 512, 288  # 保持 16:9 原始宽高比，且高宽均可被 16 整除
+JPEG_QUALITY = 95              # 原图采用高质量 JPEG 压缩，掩码仍用无损 PNG
 WORKERS = 8
 
 
 def collect_items():
-    """Collect (split, source, sequence, out_stem, img_path, mask_path, rule) with strict sequence isolation."""
+    """收集并过滤候选样本对，严格按独立视频序列隔离 train / val / test 以防止帧泄露。"""
     items = []
     skipped = Counter()
 
-    # 1. ORFD: keep official sequence-isolated splits
+    # 1. ORFD：沿用官方按视频序列划分的 training / validation / testing
     orfd_map = [("training", "train"), ("validation", "val"), ("testing", "test")]
     for src_sp, dst_sp in orfd_map:
         imgs = sorted(glob.glob(os.path.join(ORFD_ROOT, src_sp, "image_data", "*.png")))
@@ -55,7 +55,8 @@ def collect_items():
                 continue
             items.append((dst_sp, "orfd", f"orfd_{src_sp}", f"orfd_{stem}", ip, mp, "orfd"))
 
-    # 2. Agroscapes: keep ground-view GH* only; isolate GH010005 (train) vs GH010041 (val/test)
+    # 2. Agroscapes：剔除无人机斜拍 DJI*，仅保留地面农机 GH* 视角；
+    #    GH010005 进训练集，GH010041 隔离进验证（自动标）与测试（人工精标）
     agro_specs = [
         ("manual", "GH010005", "train", "agroscapes_manual"),
         ("auto-labels", "GH010005", "train", "agroscapes_auto"),
@@ -85,7 +86,7 @@ def collect_items():
 
 
 def process_one(item):
-    """Read, validate, binarize mask, resize 512x288, encode RGB JPEG + binary mask PNG."""
+    """单样本处理：全量解码质检 -> 二值掩码语义统一 -> 512x288 缩放 -> 内存编码。"""
     split, source, seq, out_stem, ip, mp, rule = item
     im = cv2.imread(ip, cv2.IMREAD_COLOR)
     if im is None or im.size == 0:
@@ -98,16 +99,17 @@ def process_one(item):
     if im.shape[:2] != gt.shape[:2]:
         return ("shape_mismatch", item)
 
-    # Unify binary road mask: 255 = navigable road, 0 = background
+    # 统一二值道路掩码语义：255 表示可通行道路，0 表示不可通行/背景/天空
     if rule == "orfd":
-        # Official ORFD_dataset.py: rgb_gt[:,:,2] > 200 <=> bgr_gt[:,:,0] > 200
+        # 对齐官方 ORFD_dataset.py：RGB 蓝通道 > 200（即 OpenCV BGR 第 0 通道 > 200）为可通行区
         chan = gt[:, :, 0] if gt.ndim == 3 else gt
         bin_mask = np.where(chan > 200, 255, 0).astype(np.uint8)
     else:
-        # Agroscapes: class 0 = soil (navigable ground), classes 1..8 = crops/sky/obstacles
+        # Agroscapes 索引掩码：0 为裸土可通行区（soil），1..8 为作物/杂草/天空/障碍
         chan = gt[:, :, 0] if gt.ndim == 3 else gt
         bin_mask = np.where(chan == 0, 255, 0).astype(np.uint8)
 
+    # 原图用 INTER_AREA 抗锯齿下采样；掩码严禁双线性插值，必须用 INTER_NEAREST 保持严格 {0, 255}
     im_rs = cv2.resize(im, (TARGET_W, TARGET_H), interpolation=cv2.INTER_AREA)
     mk_rs = cv2.resize(bin_mask, (TARGET_W, TARGET_H), interpolation=cv2.INTER_NEAREST)
 
@@ -136,7 +138,7 @@ def process_one(item):
 
 
 def verify_and_preview(zip_path, rows):
-    """Self-check zip integrity, exact counts, binary mask purity, and render a visual preview."""
+    """自动化打包后自检：ZIP 完整性、索引覆盖率、随机解码纯二值校验及拼图预览输出。"""
     with zipfile.ZipFile(zip_path, "r") as zf:
         bad_member = zf.testzip()
         assert bad_member is None, f"Corrupt zip member: {bad_member}"
@@ -145,7 +147,7 @@ def verify_and_preview(zip_path, rows):
             assert r["img_rel"] in names, f"Missing {r['img_rel']}"
             assert r["mask_rel"] in names, f"Missing {r['mask_rel']}"
 
-        # Decode 40 random samples across splits & sources to verify strict {0, 255} masks and 512x288 shape
+        # 每个（划分 × 来源）分组随机抽样解码，断言尺寸与严格 {0, 255} 掩码
         random.seed(42)
         by_group = defaultdict(list)
         for r in rows:
@@ -165,7 +167,7 @@ def verify_and_preview(zip_path, rows):
                 assert uniq.issubset({0, 255}), f"Non-binary mask values {uniq} in {r['mask_rel']}"
                 checked += 1
 
-        # Build visual preview montage (1 row per split x source)
+        # 生成跨来源目视核验拼图（每行：原图 | 绿色掩码叠加 | 黑白二值掩码）
         panels = []
         for sp, src, r in preview_picks:
             im = cv2.imdecode(np.frombuffer(zf.read(r["img_rel"]), np.uint8), cv2.IMREAD_COLOR)
@@ -202,6 +204,7 @@ def main():
     tmp_zip = OUT_ZIP + ".tmp"
     os.makedirs(os.path.dirname(OUT_ZIP), exist_ok=True)
 
+    # JPEG/PNG 本身已压缩，使用 ZIP_STORED 免二次压缩可使打包与 Colab 解压最快
     with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
         with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
             for idx, (status, payload) in enumerate(pool.map(process_one, items, chunksize=16), 1):
@@ -226,14 +229,13 @@ def main():
                 if idx % 2000 == 0 or idx == len(items):
                     print(f"Processed [{idx:5d}/{len(items)}] ({time.time()-t0:.1f}s)", flush=True)
 
-        # Write manifest.csv
+        # 写入全局样本索引 manifest.csv 与统计元数据 stats.json
         csv_buf = io.StringIO()
         writer = csv.DictWriter(csv_buf, fieldnames=["split", "source", "sequence", "img_rel", "mask_rel", "road_ratio"])
         writer.writeheader()
         writer.writerows(rows)
         zf.writestr("manifest.csv", csv_buf.getvalue().encode("utf-8"))
 
-        # Compute and write stats.json
         summary = {}
         for (sp, src), ratios in sorted(ratio_by_group.items()):
             summary[f"{sp}/{src}"] = {

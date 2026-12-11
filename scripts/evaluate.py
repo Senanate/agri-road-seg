@@ -1,18 +1,17 @@
-"""Evaluate trained U-Net on test set: per-source pixel metrics, centerline ablation, latency, and visual grid."""
+"""模型综合评测脚本：分源像素指标、原始/约束中心线消融对比、推理时延测速与四列拼图可视化。"""
 import argparse
 import json
 import os
 import random
+import sys
 import time
 from collections import defaultdict
+from pathlib import Path
 
 import cv2
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
-
-import sys
-from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -28,6 +27,7 @@ from src.models import build_model
 
 
 def draw_polyline(img: np.ndarray, pts_uv: np.ndarray, color, thickness: int = 2):
+    """在图像上绘制抗锯齿折线/拟合中心线。"""
     if len(pts_uv) < 2:
         return
     arr = np.round(pts_uv).astype(np.int32).reshape(-1, 1, 2)
@@ -35,6 +35,7 @@ def draw_polyline(img: np.ndarray, pts_uv: np.ndarray, color, thickness: int = 2
 
 
 def denorm_bgr(img_t: torch.Tensor) -> np.ndarray:
+    """将 ImageNet 标准化后的 CHW 张量还原为 OpenCV 可显示的 uint8 BGR 图像。"""
     rgb = img_t.cpu().numpy().transpose(1, 2, 0) * IMAGENET_STD + IMAGENET_MEAN
     rgb = np.clip(rgb * 255.0, 0, 255).astype(np.uint8)
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
@@ -42,6 +43,7 @@ def denorm_bgr(img_t: torch.Tensor) -> np.ndarray:
 
 @torch.no_grad()
 def benchmark_latency(model, img_size, device, use_amp: bool = True, runs: int = 200):
+    """单帧推理延迟基准测试（含 20 次 GPU 预热与 CUDA 同步，统计均值、P95 与 FPS）。"""
     w, h = img_size
     dummy = torch.randn(1, 3, h, w, device=device)
     for _ in range(20):
@@ -67,15 +69,15 @@ def benchmark_latency(model, img_size, device, use_amp: bool = True, runs: int =
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data-dir", required=True)
-    ap.add_argument("--ckpt", required=True, help="Path to best.pt")
-    ap.add_argument("--out-dir", default="", help="Output folder (defaults to ckpt directory)")
-    ap.add_argument("--split", default="test", choices=["val", "test"])
-    ap.add_argument("--tau", type=float, default=-1.0, help="Override threshold (<0 uses best_tau from ckpt)")
-    ap.add_argument("--batch-size", type=int, default=32)
-    ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--max-samples", type=int, default=0)
+    ap = argparse.ArgumentParser(description="评测道路分割 U-Net 的像素精度、中心线误差与推理速度")
+    ap.add_argument("--data-dir", required=True, help="解压后的数据集目录（需包含 manifest.csv）")
+    ap.add_argument("--ckpt", required=True, help="模型权重路径（best.pt 或 last.pt）")
+    ap.add_argument("--out-dir", default="", help="结果输出目录（默认保存在权重同级目录）")
+    ap.add_argument("--split", default="test", choices=["val", "test"], help="评测划分")
+    ap.add_argument("--tau", type=float, default=-1.0, help="手动指定二值化阈值（<0 时读取权重内 best_tau）")
+    ap.add_argument("--batch-size", type=int, default=32, help="推理批大小")
+    ap.add_argument("--workers", type=int, default=4, help="DataLoader 进程数")
+    ap.add_argument("--max-samples", type=int, default=0, help="最大样本数限制（0 表示全量）")
     args = ap.parse_args()
 
     out_dir = args.out_dir or os.path.dirname(os.path.abspath(args.ckpt))
@@ -85,7 +87,7 @@ def main():
 
     ck = torch.load(args.ckpt, map_location=device, weights_only=False)
     arch = ck["arch"]
-    img_size = tuple(ck["img_size"])  # (W, H)
+    img_size = tuple(ck["img_size"])  # (宽, 高)
     tau = args.tau if args.tau > 0 else float(ck.get("best_tau", 0.5))
 
     model = build_model(arch).to(device)
@@ -95,7 +97,7 @@ def main():
     ds = RoadSegDataset(args.data_dir, args.split, img_size=img_size, sources="all", augment=False, max_samples=args.max_samples or None)
     loader = DataLoader(ds, batch_size=args.batch_size, shuffle=False, num_workers=args.workers, pin_memory=use_amp)
 
-    pix = defaultdict(lambda: [0.0, 0.0, 0.0])  # [tp, fp, fn]
+    pix = defaultdict(lambda: [0.0, 0.0, 0.0])  # [TP, FP, FN]
     cl_stats = defaultdict(lambda: {"total": 0, "raw_valid": 0, "con_valid": 0, "raw_mae": [], "raw_rmse": [], "con_mae": [], "con_rmse": [], "con_lookahead": []})
     post_ms = []
     vis_pool = defaultdict(list)
@@ -118,6 +120,7 @@ def main():
                     pix[key][1] += fp
                     pix[key][2] += fn
 
+                # 同一预测掩码上并行跑“原始直接提中线”与“几何约束拟合中线”做消融对比
                 raw_res = extract_centerline_raw(p)
                 t0 = time.perf_counter()
                 con_res = extract_centerline_constrained(p)
@@ -144,7 +147,7 @@ def main():
                 if len(vis_pool[src]) < 24:
                     vis_pool[src].append((denorm_bgr(imgs[i]), g, p, raw_res, con_res, os.path.basename(rels[i])))
 
-    # Aggregate results
+    # 汇总分源像素指标与中心线误差指标
     w_px = float(img_size[0])
     pixel_report = {}
     for key, (tp, fp, fn) in sorted(pix.items()):
@@ -191,7 +194,7 @@ def main():
     with open(res_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
 
-    # Render thesis-ready visual grid (up to 4 samples per source: RGB | GT | Pred | Raw(Yellow) vs Constrained(Green))
+    # 生成四列对照可视化拼图：原图 | 真值掩码 | 预测掩码 | 黄线原始中线 vs 绿线约束拟合中线
     random.seed(42)
     rows_vis = []
     for src, cands in sorted(vis_pool.items()):
@@ -205,9 +208,9 @@ def main():
             clean_m = con_res.get("clean_mask", p)
             cl_vis[clean_m == 1] = (cl_vis[clean_m == 1] * 0.65 + np.array([0, 180, 0]) * 0.35).astype(np.uint8)
             if raw_res["valid"]:
-                draw_polyline(cl_vis, raw_res["points_uv"], (0, 255, 255), thickness=2)      # Yellow = Raw
+                draw_polyline(cl_vis, raw_res["points_uv"], (0, 255, 255), thickness=2)      # 黄色：原始未约束中线
             if con_res["valid"]:
-                draw_polyline(cl_vis, con_res["points_uv"], (0, 255, 0), thickness=2)        # Green  = Constrained
+                draw_polyline(cl_vis, con_res["points_uv"], (0, 255, 0), thickness=2)        # 绿色：几何约束拟合中线
 
             cv2.putText(bgr, f"{src}", (6, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
             cv2.putText(gt_vis, "GT", (6, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
