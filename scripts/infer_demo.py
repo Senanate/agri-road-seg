@@ -146,13 +146,13 @@ def process_frame(
 
     # 顶部半透明信息栏，方便在实拍视频与演示中直观核查时延与帧率
     hud = (
-        f"{segmenter.backend} | infer:{infer_ms:.1f}ms post:{post_ms:.1f}ms ({fps:.0f}FPS) "
+        f"{segmenter.backend} | {infer_ms:.1f}+{post_ms:.1f}ms ({fps:.0f}FPS) "
         f"| road:{road_pct:.1f}% tau:{tau}{gate_tag}"
     )
-    bar_h = max(28, int(orig_h * 0.055))
+    bar_h = max(24, int(orig_h * 0.055))
     cv2.rectangle(vis, (0, 0), (orig_w, bar_h), (20, 20, 20), -1)
-    font_scale = max(0.45, min(0.8, orig_w / 1100.0))
-    cv2.putText(vis, hud, (10, int(bar_h * 0.72)), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255, 255, 255), 1, cv2.LINE_AA)
+    font_scale = max(0.38, min(0.75, orig_w / 1280.0))
+    cv2.putText(vis, hud, (8, int(bar_h * 0.72)), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255, 255, 255), 1, cv2.LINE_AA)
 
     next_coeffs = con_res["coeffs"] if con_res["valid"] else prev_coeffs
     info = {"infer_ms": infer_ms, "post_ms": post_ms, "road_pct": road_pct, "valid": con_res["valid"]}
